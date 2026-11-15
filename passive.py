@@ -1,6 +1,7 @@
 from microrheo.base import OTDataset
 from microrheo.utils import *
 
+from scipy.special import gamma as gamma_fn
 from scipy.signal import savgol_filter
 
 class PassiveAnalysis(OTDataset):
@@ -84,7 +85,7 @@ class PassiveAnalysis(OTDataset):
         self.tau, self.msd = tau, msd
         return self.tau, self.msd
     
-    def compute_alpha(self, n_points=500, window=151, polyorder=5, show_plots=False, water_theory=False):
+    def compute_alpha(self, n_points=500, window=201, polyorder=5, show_plots=False, water_theory=False):
         """Compute log-log MSD slope (alpha) using log-spacing binning and spline fitting
         
         Parameters
@@ -126,11 +127,17 @@ class PassiveAnalysis(OTDataset):
         logtau_rs, logmsd_rs = logtau_rs[mask], logmsd_rs[mask]
         delta = logtau_rs[1] - logtau_rs[0]
 
-        logmsd_smooth = savgol_filter(logmsd_rs, window, polyorder, mode='interp')
-        alpha_list = savgol_filter(logmsd_rs, window, polyorder, deriv=1, delta=delta, mode='interp')
+        delta_ln = delta * np.log(10) # convert to natural log for savgol_filter
+        lnmsd_rs = logmsd_rs * np.log(10) # convert to natural log for savgol_filter
 
+        sg = dict(window_length=window, polyorder=polyorder, delta=delta_ln)
+        lnmsd_smooth = savgol_filter(lnmsd_rs, window, polyorder)
+        alpha_list   = savgol_filter(lnmsd_rs, deriv=1, **sg) # d ln(MSD) / d ln(tau)
+        beta_list    = savgol_filter(lnmsd_rs, deriv=2, **sg) # d^2 ln(MSD) / d ln(tau)^2
+
+        logmsd_smooth = lnmsd_smooth / np.log(10) # convert back to log10 for plotting
         omega_list = 1 / (10**logtau_rs)
-        msd_list = 10**(logmsd_smooth)
+        msd_list = np.exp(lnmsd_smooth)
 
         if show_plots:
             is_negative = alpha_list < 0
@@ -140,9 +147,9 @@ class PassiveAnalysis(OTDataset):
             start_idxs = np.where(transitions == 1)[0] + 1
             end_idxs = np.where(transitions == -1)[0]
 
-            fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5), tight_layout=True)
+            fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16, 5), tight_layout=True)
             for start, end in zip(start_idxs, end_idxs):
-                ax1.axvspan(logtau_rs[start], logtau_rs[end], color='r', alpha=0.25, label='Negative Derivative' if start == start_idxs[0] else '')
+                ax1.axvspan(logtau_rs[start], logtau_rs[end], color='r', alpha=0.25, label='Negative 1st Derivative' if start == start_idxs[0] else '')
 
             ax1.plot(logtau_rs, logmsd_rs, 'mo', ms=3, label=f'Resampled Data (n={n_points})')
             ax1.plot(logtau_rs, logmsd_smooth, 'b-', label='Gaussian Smoothed')
@@ -166,23 +173,28 @@ class PassiveAnalysis(OTDataset):
             ax1.set_ylabel('log(MSD)')
             
             for start, end in zip(start_idxs, end_idxs):
-                ax2.axvspan(logtau_rs[start], logtau_rs[end], color='r', alpha=0.25, label='Negative Derivative' if start == start_idxs[0] else '')
+                ax2.axvspan(logtau_rs[start], logtau_rs[end], color='r', alpha=0.25, label='Negative 1st Derivative' if start == start_idxs[0] else '')
             ax2.axhline(0, color='k', lw=0.8, ls='--')
             ax2.axhline(1, color='b', lw=0.8, ls='--')
             ax2.plot(logtau_rs, alpha_list, 'r-', label='Smoothed')
             if water_theory:
                 ax2.plot(logtau_rs, alpha_theory, 'g--', label='Theoretical')
             ax2.legend()
-            plt.text(0.9 * logtau_rs.max(), 1, 'diffusive', color='b', ha='right', va='bottom')
+            ax2.text(0.9 * logtau_rs.max(), 1, 'diffusive', color='b', ha='right', va='bottom')
             ax2.set_title(r'LogLog MSD Derivative ($\alpha$)')
             ax2.set_xlabel('log(tau)')
             ax2.set_ylabel(r'$\alpha = $ d log(MSD) / d log(tau)')
-            plt.show()
-        
-        self.logtau_list, self.logmsd_list, self.alpha_list, self.omega_list, self.msd_list = logtau_rs, logmsd_smooth, alpha_list, omega_list, msd_list
-        
-        return self.logtau_list, self.logmsd_list, self.alpha_list, self.omega_list, self.msd_list
 
+            ax3.plot(logtau_rs, beta_list, 'k-', label='Smoothed')
+            ax3.set_title(r'LogLog MSD Second Derivative ($\beta$)')
+            ax3.set_xlabel('log(tau)')
+            ax3.set_ylabel(r'$\beta = $ d$^2$ log(MSD) / d log(tau)$^2$')
+            plt.show()
+
+        self.alpha_list, self.beta_list = alpha_list, beta_list
+
+        self.logtau_list, self.logmsd_list, self.omega_list, self.msd_list = logtau_rs, logmsd_smooth, omega_list, msd_list
+        
     def trap_offset(self, stiffness_correction=None, inertia=True):
         ktrap = (self.calib.kx + self.calib.ky) / 2 # average trap stiffness
 
@@ -198,14 +210,24 @@ class PassiveAnalysis(OTDataset):
         '''Compute G' and G'' moduli'''
         
         d = 2 # dimensionality of the system
+        alpha, beta = self.alpha_list, self.beta_list
         
-        gamma = (0.457 * ( 1 + self.alpha_list)**2) - (1.36 * (1 + self.alpha_list)) + 1.9 # approx value from Mason 2000 p.373 below eqn. 8
-        G_star = np.abs((2 * d * kBT) / (6 * np.pi * self.constants.r * self.msd_list * gamma))
-        G1 = G_star * np.cos(self.alpha_list * np.pi / 2)
-        G2 = G_star * np.sin(self.alpha_list * np.pi / 2)
+        G_star = np.abs((2 * d * kBT) / 
+                        (6 * np.pi * self.constants.r * self.msd_list * 
+                         gamma_fn(1 + alpha) * (1 + beta / 2))) # using correction from Dasgupta et al. (2002)
+
+        delta = np.mean(np.diff(np.log(self.omega_list)))
+        dec_per_sample = (self.logtau_list[-1] - self.logtau_list[0]) / (len(self.logtau_list) - 1)
+        window_g = int(round(0.6 / dec_per_sample)) | 1 # ~0.6 decade, forced odd
+
+        alpha_p = savgol_filter(np.log(G_star), window_g, 2, deriv=1, delta=delta)    
+        beta_p = savgol_filter(np.log(G_star), window_g, 2, deriv=2, delta=delta)
+
+        G1 = G_star / (1 + beta_p) * np.cos(alpha_p * np.pi / 2 - beta_p * alpha_p * (np.pi / 2 - 1))
+        G2 = G_star / (1 + beta_p) * np.sin(alpha_p * np.pi / 2 - beta_p * (1 - alpha_p) * (np.pi / 2 - 1)) 
 
         if free_memory:
-            self.logtau_list, self.logmsd_list, self.alpha_list, self.msd_list = None, None, None, None
+            self.logtau_list, self.logmsd_list, self.alpha_list, self.beta_list, self.msd_list = None, None, None, None, None
             self.x, self.y, self.sumsignal, self.fg = None, None, None, None
 
         self.G1 = np.array(G1)

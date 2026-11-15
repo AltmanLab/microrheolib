@@ -580,7 +580,7 @@ class Experiment:
         selected = self._filter_by(selected, sample_types, key_fn=lambda k, v: getattr(v, 'sample_type', None))
         return selected
 
-    def plot_moduli(self, datasets: list[str] | None=None, sample_types: list[str] | None=None, title: str | None=None, region: tuple[float, float] | None=None, corrected: bool=False, average: bool=False, show_std: bool=True, std_err: bool=False, show_individual: bool=True, combine_axes: bool=False, axes=None) -> tuple[plt.Figure, plt.Axes, plt.Axes]:
+    def plot_moduli(self, datasets: list[str] | None=None, sample_types: list[str] | None=None, title: str | None=None, region: tuple[float, float] | None=None, label=None, corrected: bool=False, average: bool=False, show_std: bool=True, std_err: bool=False, show_individual: bool=True, combine_axes: bool=False, axes=None) -> tuple[plt.Figure, plt.Axes, plt.Axes]:
         """Plot G' and G'' for all datasets (or a subset) in the experiment.
         
         Parameters
@@ -593,6 +593,8 @@ class Experiment:
             A custom title for the plot
         region : tuple[low_hz, high_hz] | None
             Optional frequency range for the plot. If 'None', use full range
+        label : string | None
+            Optional prefix to add to the legend.
         corrected : bool
             Whether or not to use the Fischer et al. method for stiffness correction
         average: bool
@@ -628,20 +630,14 @@ class Experiment:
 
         selected = self._select_datasets(datasets, sample_types)
 
-        colors = [
-            "#0072B2",
-            "#009E73",
-            "#56B4E9",
-            "#E69F00",
-            "#CC79A7",
-            "#D55E00",
-            "#000000",
-        ]
+        colors = ["#2A9DF4", "#3D5A80", "#F25C54", "#2EC4B6", "#F7B538", "#9B5DE5", "#FF7BAC"]
 
         passive_group = {}
         active_group = {}
 
         show_individual = show_individual if average else True
+
+        tag = f"{label}" if label else ""
         
         for (name, ds), color in zip(selected.items(), cycle(colors)):
             is_passive = self._is_passive_dataset(ds)
@@ -662,12 +658,16 @@ class Experiment:
             (passive_group if is_passive else active_group)[name] = (omega, G1, G2)
 
             if show_individual:
-                ax1.loglog(omega, G1, **style, label=f"{name} G'")
-                ax2.loglog(omega, G2, **style, label=f'{name} G"')
+                ax1.loglog(omega, G1, **style, label=f"{tag} {name} G'")
+                ax2.loglog(omega, G2, **style, label=f'{tag} {name} G"')
 
         if average:
-            self._plot_group_average(ax1, ax2, passive_group, label='Passive', n_points=150, show_std=show_std, std_err=std_err, marker=None, linestyle='-', lw=1.5, alpha=0.9)
-            self._plot_group_average(ax1, ax2, active_group,  label='Active',  n_points=35, show_std=show_std, std_err=std_err, marker='o', linestyle='None', ms=4, alpha=0.9)
+            n_prev = getattr(ax1, '_n_condition_calls', 0)   # how many times we've plotted on these axes
+            col = colors[n_prev % len(colors)]
+            ax1._n_condition_calls = n_prev + 1 
+
+            self._plot_group_average(ax1, ax2, passive_group, label=f'{tag} Passive', n_points=150, show_std=show_std, std_err=std_err, col=col, marker=None, linestyle='-', lw=1.5, alpha=0.9)
+            self._plot_group_average(ax1, ax2, active_group,  label=f'{tag} Active',  n_points=35, show_std=show_std, std_err=std_err, col=col, marker='.', linestyle='None', ms=4, alpha=0.9)
 
         for ax in (ax1, ax2):
             ax.set_xlabel(r'Angular Frequency $\omega$ [rad/s]', fontsize=12)
@@ -686,7 +686,7 @@ class Experiment:
 
         return fig, ax1, ax2
     
-    def _plot_group_average(self, ax1, ax2, group: dict, label: str, n_points: int=150, show_std: bool=True, std_err: bool=False, **style):
+    def _plot_group_average(self, ax1, ax2, group: dict, label: str, n_points: int=150, show_std: bool=True, std_err: bool=False, col=None, **style):
         """Interpolate G' and G" onto a common log-spaced grid and plot the mean (+/- 1 std in logspace) for a group of datasets.
         
         Parameters
@@ -703,6 +703,9 @@ class Experiment:
             Number of points to resample the data onto a common log-spaced grid
         show_std : bool
             If True, plot +/- 1 standard deviation as a filled region
+        col : color-like, optional
+            Base color for this group (used for both G' and G"). If None, the
+            next color in ax1's color cycle is used.
         **style
             Extra style keyword arguments for the matplotlib curves
         """
@@ -717,37 +720,38 @@ class Experiment:
         omega_common = np.geomspace(lo, hi, n_points) # resample all data to a common log-spaced grid to ensure points matchup in frequency
         log_omega_common = np.log10(omega_common)
 
-        for ax, idx, col in ((ax1, 1, '#4BB3FD'), (ax2, 2, '#00487C')):
+        for ax, idx in ((ax1, 1), (ax2, 2)):
             curves = []
             for omega, G1, G2 in group.values():
-                omega = np.asarray(omega)
-                G = np.asarray(G1 if idx == 1 else G2)
+                omega = np.asarray(omega, dtype=float)
+                G = np.asarray(G1 if idx == 1 else G2, dtype=float)
 
                 # keep only positive moduli
-                valid = G > 0
+                valid = np.isfinite(omega) & np.isfinite(G) & (omega > 0) & (G > 0)
                 if np.count_nonzero(valid) < 2:
                     print('Not enough positive points to interpolate.')
                     continue
-                omega = omega[valid]
-                G = G[valid]
+
+                omega, G = omega[valid], G[valid]
 
                 order = np.argsort(omega)
                 curves.append(
-                    np.interp(log_omega_common, np.log10(omega[order]), G[order], left=np.nan, right=np.nan)
+                    np.interp(log_omega_common, np.log10(omega[order]), np.log10(G[order]), left=np.nan, right=np.nan)
                 )
-            curves = np.vstack(curves)
-            mean = np.nanmean(curves, axis=0)
+
+            log_curves = np.vstack(curves)
+            log_mean = np.nanmean(log_curves, axis=0)
+            mean = 10**log_mean
 
             modulus_label = f"{label} G'" if idx == 1 else f'{label} G"'
-            ax.loglog(omega_common, mean, color=col, **style, label=modulus_label)
+            ax.loglog(omega_common, mean, color=col, **style, label=f'{modulus_label} (N={len(group)})')
 
-            if show_std and curves.shape[0] > 1:
-                std = np.nanstd(curves, axis=0, ddof=1)
-                if std_err: std /= np.sqrt(curves.shape[0])
+            if show_std and log_curves.shape[0] > 1:
+                log_std = np.nanstd(log_curves, axis=0, ddof=1)
+                if std_err: log_std /= np.sqrt(log_curves.shape[0])
                 ax.fill_between(
-                    omega_common, mean - std, mean + std,
-                    color=col, alpha=0.15,
-                )
+                    omega_common, 10**(log_mean - log_std), 10**(log_mean + log_std),
+                    color=col, alpha=0.1, lw=0)
 
     # ---------- SERIALIZE/LOAD JSON DATA ----------
 

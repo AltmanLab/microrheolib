@@ -355,14 +355,14 @@ class ActiveAnalysis(OTDataset):
         if noise_power <= 0:
             return np.inf
 
-        plt.figure()
-        plt.semilogx(freqs, power, label='Power Spectrum')
-        plt.vlines([freq * h for h in range(1, exclude_harmonics + 1)], 0, np.max(power), color='r', linestyle='--', alpha=0.5, label='Excluded Harmonics')
-        plt.xlabel('Frequency (Hz)')
-        plt.ylabel('Power')
-        plt.title(f'Power Spectrum for {freq} Hz Chunk')
-        plt.legend()
-        plt.show()
+        # plt.figure()
+        # plt.semilogx(freqs, power, label='Power Spectrum')
+        # plt.vlines([freq * h for h in range(1, exclude_harmonics + 1)], 0, np.max(power), color='r', linestyle='--', alpha=0.5, label='Excluded Harmonics')
+        # plt.xlabel('Frequency (Hz)')
+        # plt.ylabel('Power')
+        # plt.title(f'Power Spectrum for {freq} Hz Chunk')
+        # plt.legend()
+        # plt.show()
 
         return 10 * np.log10(sig_power / noise_power)
 
