@@ -49,10 +49,12 @@ class ActiveAnalysis(OTDataset):
         ax1.plot(self.t, 1e9 * self.fg, 'k')
         ax1.set_ylabel('fg [nm]')
         ax2.plot(self.t, 1e9 * self.y, 'k')
+        ax2.axhline(1e9 * self.calib.trapy, color='tab:red', linestyle='--', label='Trap Center')
         ax2.set_ylabel('y [nm]')
         ax2.set_xlabel('Time [s]')
+
         plt.show()
-                        
+                                
     def _compute_freq_changes_sfft(self, fg:np.ndarray, debug_mode=False):
         """SFFT style dominant frequency identifier."""
         # TODO: provide an easier way to change STFT window parameters
@@ -153,12 +155,12 @@ class ActiveAnalysis(OTDataset):
                 cuttoff_idx = i
                 break
 
-        if cuttoff_idx < n:
-            freq_list = freq_list[:cuttoff_idx]
-            y0 = y0[:cuttoff_idx]
-            f0 = f0[:cuttoff_idx]
-            delta = delta[:cuttoff_idx]
-            phi = phi[:cuttoff_idx]
+            if cuttoff_idx < n:
+                freq_list = freq_list[:cuttoff_idx]
+                y0 = y0[:cuttoff_idx]
+                f0 = f0[:cuttoff_idx]
+                delta = delta[:cuttoff_idx]
+                phi = phi[:cuttoff_idx]
 
         plt.figure()
         plt.semilogx(freq_list, snr, 'k.', label='Bead SNR')
@@ -167,7 +169,14 @@ class ActiveAnalysis(OTDataset):
         plt.ylabel('SNR (dB)')
         plt.title('Bead SNR vs Frequency')
         plt.show()
-                               
+
+        plt.figure()
+        plt.semilogx(freq_list, y0 * 1e9, 'k.')
+        plt.xlabel('Frequency (Hz)')
+        plt.ylabel('Bead Amplitude (nm)')
+        plt.title('Bead Amplitude vs Frequency')
+        plt.show()
+                                       
         if show_plots:                         
             plt.figure()
             plt.semilogx(freq_list, delta, 'r.', label='Bead-Force Phase')
@@ -189,6 +198,13 @@ class ActiveAnalysis(OTDataset):
 
         G1 = np.abs(f0 / (6 * np.pi * self.constants.r * y0)) * np.cos(delta)
         G2 = np.abs(f0 / (6 * np.pi * self.constants.r * y0)) * np.sin(delta)
+
+        amp_diff = np.abs([np.mean(arr) for arr in self.results['bead_y']] - self.calib.trapy)
+        keep = amp_diff < 200e-9
+
+        G1 = G1[keep]
+        G2 = G2[keep]
+        freq_list = freq_list[keep]
 
         if free_memory:
             self.data_dict, self.chunk_info = None, None
@@ -228,7 +244,7 @@ class ActiveAnalysis(OTDataset):
             valid_start = start_idx + int(skip * fs)
             valid_end = end_idx - int(skip * fs)
 
-            if valid_start >= valid_end:
+            if valid_end - valid_start < fs: # if the valid region is less than a second, skip this chunk
                 print(f"Warning: Chunk {i} has no valid region after equilibration masking. Skipping this chunk.")
                 continue
             
@@ -273,7 +289,7 @@ class ActiveAnalysis(OTDataset):
         
         # trim each chunk to an integer number of periods
         trimmed_fg, trimmed_y, trimmed_t = [], [], []
-        for i in range(len(self.fg_freqs)):
+        for i in range(len(self.chunked_fg)):
             fg_chunk, y_chunk, t_chunk = self.chunked_fg[i], self.chunked_y[i], self.chunked_t[i]
             period = 1 / self.fg_freqs[i]
             n_periods = int(len(fg_chunk) / (period * fs))
@@ -287,7 +303,7 @@ class ActiveAnalysis(OTDataset):
         self.chunked_t = trimmed_t
 
         if debug_mode:
-            for i in range(n_chunks):
+            for i in range(len(self.chunked_fg)):
                 mask = chunk_id == i
                 valid_region = self.chunked_t[i]
 
