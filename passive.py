@@ -50,8 +50,10 @@ class PassiveAnalysis(OTDataset):
         fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 5), tight_layout=True, sharex=True)
         fig.suptitle('Data to Analyze')
         ax1.plot(self.t, 1e9 * self.x, 'k')
+        ax1.axhline(1e9 * self.calib.trapx, color='tab:red', linestyle='--', label='Trap Center')
         ax1.set_ylabel('x [nm]')
         ax2.plot(self.t, 1e9 * self.y, 'k')
+        ax2.axhline(1e9 * self.calib.trapy, color='tab:red', linestyle='--', label='Trap Center')
         ax2.set_ylabel('y [nm]')
         ax2.set_xlabel('Time [s]')
         plt.show()
@@ -85,7 +87,7 @@ class PassiveAnalysis(OTDataset):
         self.tau, self.msd = tau, msd
         return self.tau, self.msd
     
-    def compute_alpha(self, n_points=500, window=201, polyorder=5, show_plots=False, water_theory=False):
+    def compute_alpha(self, n_points=500, window=151, polyorder=5, show_plots=False, water_theory=False):
         """Compute log-log MSD slope (alpha) using log-spacing binning and spline fitting
         
         Parameters
@@ -104,7 +106,7 @@ class PassiveAnalysis(OTDataset):
 
         if window % 2 == 0: window += 1 # ensure window size is odd
 
-        logtau, logmsd = np.log10(self.tau[1:]), np.log10(self.msd[1:]) # skip first data point
+        logtau, logmsd = np.log10(self.tau), np.log10(self.msd) # skip first data point
         
         # remove any nans/infs
         mask = np.isfinite(logtau) & np.isfinite(logmsd)
@@ -163,6 +165,7 @@ class PassiveAnalysis(OTDataset):
                 plateau_equipartition = 4 * kBT / ((self.calib.kx + self.calib.ky) / 2)
 
                 alpha_theory = np.gradient(np.log10(msd_theory), delta)
+                beta_theory = np.gradient(alpha_theory, delta * np.log(10))
 
                 ax1.plot(logtau_rs, np.log10(msd_theory), 'g--', label='Theoretical MSD')
                 ax1.axhline(np.log10(plateau_equipartition), color='k', lw=0.8, ls='--', label='Equipartition Plateau')
@@ -181,12 +184,14 @@ class PassiveAnalysis(OTDataset):
                 ax2.plot(logtau_rs, alpha_theory, 'g--', label='Theoretical')
             ax2.legend()
             ax2.text(0.9 * logtau_rs.max(), 1, 'diffusive', color='b', ha='right', va='bottom')
-            ax2.set_title(r'LogLog MSD Derivative ($\alpha$)')
+            ax2.set_title(r'LogLog MSD 1st Derivative ($\alpha$)')
             ax2.set_xlabel('log(tau)')
             ax2.set_ylabel(r'$\alpha = $ d log(MSD) / d log(tau)')
 
             ax3.plot(logtau_rs, beta_list, 'k-', label='Smoothed')
-            ax3.set_title(r'LogLog MSD Second Derivative ($\beta$)')
+            if water_theory:
+                ax3.plot(logtau_rs, beta_theory, 'g--', label='Theoretical')
+            ax3.set_title(r'LogLog MSD 2nd Derivative ($\beta$)')
             ax3.set_xlabel('log(tau)')
             ax3.set_ylabel(r'$\beta = $ d$^2$ log(MSD) / d log(tau)$^2$')
             plt.show()

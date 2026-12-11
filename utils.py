@@ -62,7 +62,7 @@ def msd_fft(x, y):
     S1 = Q / (N - m)
 
     msdval = S1 - 2 * S2
-    tau = dt * np.arange(1, N + 1)
+    tau = dt * np.arange(N)
     return tau, msdval
 
 def calcmsd2(x, y, analysislength, msdlength, silent=False):
