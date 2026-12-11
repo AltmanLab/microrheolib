@@ -6,6 +6,7 @@ from scipy.optimize import curve_fit
 from scipy.interpolate import LSQUnivariateSpline
 from datetime import datetime
 import glob
+import difflib
 
 # viscosity presets (Pa s)
 PRESET_ETA = {
@@ -70,11 +71,18 @@ class TrapCalibration:
 class Datasets(dict):
     """Dictionary wrapper to optionally allow dot notation (e.g. '.passive2')."""
     def __getattr__(self, key):
-        try: 
-            return self[key]
-        except KeyError:
-            raise AttributeError(f"Experiment has no dataset named '{key}'")
-        
+        return self[key]
+
+    def __missing__(self, key):
+        str_keys = [str(k) for k in self.keys()]
+        matches = difflib.get_close_matches(str(key), str_keys)
+
+        if matches:
+            suggestions = ", ".join(repr(m) for m in matches)
+            raise KeyError(f"Experiment has no dataset named '{key!r}' Did you mean: {suggestions}")
+
+        raise KeyError(key)
+    
     def __setattr__(self, key, value):
         self[key] = value
 
@@ -382,7 +390,7 @@ class Experiment:
             ax1.plot(fg_fit, 1e9 * (self.calib.a * fg_fit + self.calib.b) - 1e9*self.calib.trapy, 'r-', label='Linear Fit')
             ax1.plot(0, 0, 'pb', label='Trap Center')
             ax1.set_xlabel('FG Voltage (V)')
-            ax1.set_ylabel('Bead Position (nm)')
+            ax1.set_ylabel('Distance from Trap Center (nm)')
             ax1.legend()
             ax1.set_title('Linear Fit Calibration')
 
@@ -396,7 +404,7 @@ class Experiment:
             ax2.plot(xfit, xfit * 1e9 / self.calib.Sy - 1e9*self.calib.trapy, color='gray', linestyle='--', label='Linear Fit')
 
             ax2.set_xlabel('Detector Voltage (V)')
-            ax2.set_ylabel('Bead Position (nm)')
+            ax2.set_ylabel('Distance from Trap Center (nm)')
             ax2.set_title(f'Spline Fit (Knots = {spline_fit[0]})')
             ax2.grid(True)
             ax2.legend()
@@ -712,45 +720,55 @@ class Experiment:
 
         if len(group) == 0:
             return
-        
-        omega_arrays = [np.asarray(o) for o, _, _ in group.values()]
-        lo = max(o.min() for o in omega_arrays)
-        hi = min(o.max() for o in omega_arrays)
 
-        omega_common = np.geomspace(lo, hi, n_points) # resample all data to a common log-spaced grid to ensure points matchup in frequency
+        # Grid spanning the union of all datasets
+        all_omegas = np.concatenate([np.asarray(o) for o, _, _ in group.values()])
+        all_omegas = all_omegas[np.isfinite(all_omegas) & (all_omegas > 0)]
+        if all_omegas.size == 0:
+            return
+
+        omega_common = np.geomspace(all_omegas.min(), all_omegas.max(), n_points) # resample all data to a common log-spaced grid to ensure points matchup in frequency
         log_omega_common = np.log10(omega_common)
 
         for ax, idx in ((ax1, 1), (ax2, 2)):
             curves = []
-            for omega, G1, G2 in group.values():
+            for omega, *Gs in group.values():
                 omega = np.asarray(omega, dtype=float)
-                G = np.asarray(G1 if idx == 1 else G2, dtype=float)
+                G = np.asarray(Gs[idx - 1], dtype=float)
 
                 # keep only positive moduli
                 valid = np.isfinite(omega) & np.isfinite(G) & (omega > 0) & (G > 0)
-                if np.count_nonzero(valid) < 2:
+                if valid.sum() < 2:
                     print('Not enough positive points to interpolate.')
                     continue
 
-                omega, G = omega[valid], G[valid]
-
-                order = np.argsort(omega)
+                order = np.argsort(omega[valid])
                 curves.append(
-                    np.interp(log_omega_common, np.log10(omega[order]), np.log10(G[order]), left=np.nan, right=np.nan)
+                    np.interp(log_omega_common, np.log10(omega[valid][order]), np.log10(G[valid][order]), left=np.nan, right=np.nan)
                 )
 
+            if not curves:
+                continue
+
             log_curves = np.vstack(curves)
-            log_mean = np.nanmean(log_curves, axis=0)
-            mean = 10**log_mean
+            n = np.isfinite(log_curves).sum(axis=0) # curves contributing to each point, for std err
+            ok = n >= 2
+
+            with np.errstate(invalid='ignore', divide='ignore'):
+                log_mean = np.nanmean(log_curves, axis=0)
+                log_err = np.sqrt(np.nansum((log_curves - log_mean) ** 2, axis=0) / (n - 1)) # standard error with ddof = 1
+                if std_err:
+                    log_err /= np.sqrt(n)
+
+            log_mean = np.where(ok, log_mean, np.nan) # fill anywhere with less then 2 datapoints as NaN
+            log_err = np.where(ok, log_err, np.nan)
 
             modulus_label = f"{label} G'" if idx == 1 else f'{label} G"'
-            ax.loglog(omega_common, mean, color=col, **style, label=f'{modulus_label} (N={len(group)})')
+            ax.loglog(omega_common, 10**log_mean, color=col, **style, label=f'{modulus_label} (N={len(curves)})')
 
-            if show_std and log_curves.shape[0] > 1:
-                log_std = np.nanstd(log_curves, axis=0, ddof=1)
-                if std_err: log_std /= np.sqrt(log_curves.shape[0])
+            if show_std and len(curves) > 1:
                 ax.fill_between(
-                    omega_common, 10**(log_mean - log_std), 10**(log_mean + log_std),
+                    omega_common, 10**(log_mean - log_err), 10**(log_mean + log_err),
                     color=col, alpha=0.1, lw=0)
 
     # ---------- SERIALIZE/LOAD JSON DATA ----------
